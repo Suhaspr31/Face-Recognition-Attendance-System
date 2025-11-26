@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face Recognition - Camera</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0-beta3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">
+    <style>
+        body {
+            background-color: #f8f9fa;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        .navbar {
+            background-color: #007bff !important;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+
+        .navbar-brand, .nav-link {
+            color: white !important;
+            font-weight: 500;
+        }
+
+        .camera-container {
+            max-width: 800px;
+            margin: 20px auto;
+        }
+
+        .card {
+            border: none;
+            border-radius: 10px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+
+        .card-header {
+            background-color: #007bff;
+            color: white;
+            border-radius: 10px 10px 0 0 !important;
+            padding: 15px;
+            font-weight: 600;
+        }
+
+        video, canvas {
+            width: 100%;
+            border-radius: 8px;
+            margin: 10px 0;
+        }
+
+        .status-message {
+            padding: 10px;
+            border-radius: 5px;
+            margin: 10px 0;
+            font-weight: 500;
+        }
+
+        .status-success {
+            background-color: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+
+        .status-info {
+            background-color: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
+        }
+
+        .status-warning {
+            background-color: #fff3cd;
+            color: #856404;
+            border: 1px solid #ffeaa7;
+        }
+
+        .btn-primary {
+            background-color: #007bff;
+            border-color: #007bff;
+            border-radius: 25px;
+            padding: 12px 30px;
+            font-weight: 600;
+        }
+
+        .btn-danger {
+            border-radius: 25px;
+            padding: 12px 30px;
+            font-weight: 600;
+        }
+
+        .recognition-box {
+            position: absolute;
+            border: 3px solid #28a745;
+            border-radius: 5px;
+            background-color: rgba(40, 167, 69, 0.1);
+        }
+
+        .recognition-text {
+            position: absolute;
+            top: -25px;
+            left: 0;
+            background-color: #28a745;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 3px;
+            font-size: 12px;
+            font-weight: bold;
+        }
+
+        .video-container {
+            position: relative;
+            display: inline-block;
+        }
+    </style>
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="/">Face Recognition Attendance</a>
+            <div class="navbar-nav ms-auto">
+                <a class="nav-link" href="/">← Back to Home</a>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container camera-container">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0"><i class="material-icons">videocam</i> Live Face Recognition</h5>
+            </div>
+            <div class="card-body">
+                <div id="statusMessage" class="status-message status-info">
+                    Initializing camera... Please allow camera access.
+                </div>
+
+                <div id="userWarning" class="alert alert-warning" style="display: none;">
+                    <strong>No Users Registered!</strong><br>
+                    <small>You need to add users first before face recognition can work. Go back to home and use "Add New User".</small>
+                </div>
+
+                <div class="video-container">
+                    <video id="video" autoplay playsinline muted></video>
+                    <canvas id="canvas" style="display: none;"></canvas>
+                </div>
+
+                <div class="text-center mt-3">
+                    <button id="startBtn" class="btn btn-primary me-2">
+                        <i class="material-icons">play_arrow</i> Start Recognition
+                    </button>
+                    <button id="stopBtn" class="btn btn-danger" disabled>
+                        <i class="material-icons">stop</i> Stop & Return
+                    </button>
+                    <br><br>
+                    <button onclick="useSimulation()" class="btn btn-outline-success btn-sm">
+                        <i class="material-icons">smart_toy</i> Skip Camera - Use Simulation
+                    </button>
+                </div>
+
+                <div id="results" class="mt-3">
+                    <h6>Recognition Results:</h6>
+                    <div id="recognitionLog" class="alert alert-light">
+                        No faces detected yet.
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const statusMessage = document.getElementById('statusMessage');
+        const recognitionLog = document.getElementById('recognitionLog');
+
+        let stream = null;
+        let recognitionInterval = null;
+        let recognizedUsers = new Set();
+
+        // Initialize camera
+        async function initCamera() {
+            try {
+                statusMessage.textContent = 'Checking camera availability...';
+                statusMessage.className = 'status-message status-info';
+
+                // Quick camera availability check
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const videoDevices = devices.filter(device => device.kind === 'videoinput');
+
+                if (videoDevices.length === 0) {
+                    throw new Error('NoCameraFound');
+                }
+
+                statusMessage.textContent = 'Requesting camera access...';
+
+                // Try different camera configurations with timeout
+                let constraints = {
+                    video: { width: 640, height: 480, facingMode: 'user' },
+                    audio: false
+                };
+
+                const getMediaWithTimeout = (constraints, timeout = 5000) => {
+                    return Promise.race([
+                        navigator.mediaDevices.getUserMedia(constraints),
+                        new Promise((_, reject) =>
+                            setTimeout(() => reject(new Error('Timeout')), timeout)
+                        )
+                    ]);
+                };
+
+                try {
+                    stream = await getMediaWithTimeout(constraints);
+                } catch (firstError) {
+                    console.warn('Front camera failed, trying any camera:', firstError);
+                    // Try without facingMode constraint
+                    constraints = {
+                        video: { width: 640, height: 480 },
+                        audio: false
+                    };
+                    stream = await getMediaWithTimeout(constraints);
+                }
+
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    statusMessage.innerHTML = `
+                        <strong>Camera ready!</strong><br>
+                        <small>Make sure users are registered first, then click "Start Recognition"</small>
+                    `;
+                    statusMessage.className = 'status-message status-success';
+                    startBtn.disabled = false;
+                };
+
+                // Handle video errors
+                video.onerror = (e) => {
+                    console.error('Video element error:', e);
+                    fallbackToSimulation('Video playback error occurred.');
+                };
+
+            } catch (error) {
+                console.error('Camera access error:', error);
+                handleCameraError(error);
+            }
+        }
+
+        // Handle different types of camera errors
+        function handleCameraError(error) {
+            let errorMessage = 'Camera access failed. ';
+            let showRetry = true;
+
+            if (error.message === 'NoCameraFound') {
+                errorMessage += 'No camera device found. Please connect a camera.';
+                showRetry = false;
+            } else if (error.message === 'Timeout') {
+                errorMessage += 'Camera access timed out. Please try again.';
+            } else if (error.name === 'NotAllowedError') {
+                errorMessage += 'Camera permission denied. Please allow access and refresh.';
+            } else if (error.name === 'NotFoundError') {
+                errorMessage += 'Camera not found. Please check connections.';
+                showRetry = false;
+            } else if (error.name === 'NotReadableError') {
+                errorMessage += 'Camera is busy or unavailable. Close other apps using camera.';
+            } else if (error.name === 'SecurityError') {
+                errorMessage += 'Camera access blocked. Please use HTTPS or localhost.';
+                showRetry = false;
+            } else {
+                errorMessage += 'Unknown camera error occurred.';
+            }
+
+            // Automatically switch to simulation mode for persistent errors
+            setTimeout(() => {
+                useSimulation();
+            }, 2000);
+
+            statusMessage.innerHTML = `
+                <strong>Camera Unavailable:</strong> ${errorMessage}
+                <br><small>Switching to simulation mode automatically...</small>
+                <div class="mt-2">
+                    ${showRetry ? '<button onclick="retryCamera()" class="btn btn-sm btn-outline-primary me-2">Retry Camera</button>' : ''}
+                    <button onclick="useSimulation()" class="btn btn-sm btn-outline-success">Use Simulation Now</button>
+                </div>
+            `;
+            statusMessage.className = 'status-message status-warning';
+            startBtn.disabled = true;
+        }
+
+        // Fallback to simulation mode
+        function fallbackToSimulation(reason) {
+            console.log('Falling back to simulation:', reason);
+            useSimulation();
+        }
+
+        // Retry camera access
+        function retryCamera() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            initCamera();
+        }
+
+        // Use simulation mode
+        function useSimulation() {
+            statusMessage.textContent = 'Using simulation mode. Click "Start Recognition" to simulate attendance.';
+            statusMessage.className = 'status-message status-info';
+
+            // Hide video element and show simulation message
+            video.style.display = 'none';
+            const simulationDiv = document.createElement('div');
+            simulationDiv.className = 'alert alert-info text-center';
+            simulationDiv.innerHTML = `
+                <h5><i class="material-icons">info</i> Simulation Mode</h5>
+                <p>Camera not available. Using simulation for testing.</p>
+                <p>Click "Start Recognition" to simulate face detection.</p>
+            `;
+            video.parentNode.insertBefore(simulationDiv, video);
+
+            startBtn.disabled = false;
+            startBtn.innerHTML = '<i class="material-icons">play_arrow</i> Start Simulation';
+        }
+
+        // Modified start recognition to handle simulation
+        startBtn.addEventListener('click', () => {
+            if (video.style.display === 'none') {
+                // Simulation mode
+                startSimulation();
+            } else {
+                // Real camera mode
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+                statusMessage.textContent = 'Face recognition active... Look at the camera.';
+                statusMessage.className = 'status-message status-success';
+
+                // Start capturing frames every 2 seconds
+                recognitionInterval = setInterval(captureAndRecognize, 2000);
+            }
+        });
+
+        // Start simulation
+        function startSimulation() {
+            startBtn.disabled = true;
+            stopBtn.disabled = false;
+            statusMessage.textContent = 'Simulation active... Simulating face recognition.';
+            statusMessage.className = 'status-message status-success';
+
+            // Simulate recognition every 3 seconds
+            recognitionInterval = setInterval(simulateRecognition, 3000);
+        }
+
+        // Simulate face recognition
+        async function simulateRecognition() {
+            try {
+                // Call server to simulate recognition
+                const response = await fetch('/simulate_recognize', {
+                    method: 'POST'
+                });
+
+                const result = await response.json();
+
+                if (result.success && result.user) {
+                    if (!recognizedUsers.has(result.user)) {
+                        recognizedUsers.add(result.user);
+                        recognitionLog.innerHTML = `
+                            <div class="alert alert-success">
+                                <strong>✓ Simulated Recognition:</strong> ${result.user} (ID: ${result.user_id})
+                                <br><small>Attendance recorded at ${new Date().toLocaleTimeString()}</small>
+                            </div>
+                            ${recognitionLog.innerHTML}
+                        `;
+                        statusMessage.textContent = `✓ Simulated attendance recorded for ${result.user}!`;
+                    } else {
+                        statusMessage.textContent = `${result.user} already checked in today (simulation).`;
+                    }
+                } else if (result.error) {
+                    statusMessage.textContent = result.error;
+                    statusMessage.className = 'status-message status-warning';
+                }
+
+            } catch (error) {
+                console.error('Simulation error:', error);
+                statusMessage.textContent = 'Simulation error occurred.';
+                statusMessage.className = 'status-message status-warning';
+            }
+        }
+
+        // Start face recognition
+        startBtn.addEventListener('click', () => {
+            startBtn.disabled = true;
+            stopBtn.disabled = false;
+            statusMessage.textContent = 'Face recognition active... Look at the camera.';
+            statusMessage.className = 'status-message status-success';
+
+            // Start capturing frames every 2 seconds
+            recognitionInterval = setInterval(captureAndRecognize, 2000);
+        });
+
+        // Stop recognition and return home
+        stopBtn.addEventListener('click', () => {
+            stopRecognition();
+            window.location.href = '/';
+        });
+
+        // Capture frame and send to server
+        async function captureAndRecognize() {
+            if (!video.videoWidth) return;
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0);
+
+            // Convert to blob and send to server
+            canvas.toBlob(async (blob) => {
+                const formData = new FormData();
+                formData.append('image', blob, 'frame.jpg');
+
+                try {
+                    const response = await fetch('/recognize', {
+                        method: 'POST',
+                        body: formData
+                    });
+
+                    const result = await response.json();
+
+                    if (result.success && result.user) {
+                        if (!recognizedUsers.has(result.user)) {
+                            recognizedUsers.add(result.user);
+                            recognitionLog.innerHTML = `
+                                <div class="alert alert-success">
+                                    <strong>✓ Recognized:</strong> ${result.user} (ID: ${result.user_id})
+                                    <br><small>Attendance recorded at ${new Date().toLocaleTimeString()}</small>
+                                </div>
+                                ${recognitionLog.innerHTML}
+                            `;
+                            statusMessage.textContent = `✓ Attendance recorded for ${result.user}!`;
+                        } else {
+                            statusMessage.textContent = `${result.user} already checked in today.`;
+                        }
+                    } else if (result.error) {
+                        statusMessage.textContent = result.error;
+                        statusMessage.className = 'status-message status-warning';
+                    }
+
+                } catch (error) {
+                    console.error('Recognition error:', error);
+                    statusMessage.textContent = 'Recognition error occurred.';
+                    statusMessage.className = 'status-message status-warning';
+                }
+            }, 'image/jpeg', 0.8);
+        }
+
+        // Stop recognition
+        function stopRecognition() {
+            if (recognitionInterval) {
+                clearInterval(recognitionInterval);
+                recognitionInterval = null;
+            }
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+            statusMessage.textContent = 'Recognition stopped.';
+            statusMessage.className = 'status-message status-info';
+        }
+
+        // Cleanup on page unload
+        window.addEventListener('beforeunload', () => {
+            stopRecognition();
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+        });
+
+        // Check if users are registered
+        async function checkUsers() {
+            try {
+                const response = await fetch('/check_users');
+                const data = await response.json();
+                if (!data.hasUsers) {
+                    document.getElementById('userWarning').style.display = 'block';
+                    startBtn.disabled = true;
+                    statusMessage.textContent = 'No users registered. Please add users first.';
+                    statusMessage.className = 'status-message status-warning';
+                }
+            } catch (error) {
+                console.error('Error checking users:', error);
+            }
+        }
+
+        // Initialize on page load
+        initCamera();
+        checkUsers();
+    </script>
+</body>
+</html>
